@@ -28,7 +28,11 @@ Use Instrument Sans for a clear, compact workspace voice. Establish hierarchy wi
 
 ## Interaction and states
 
+- Authenticated workspace pages share one light sidebar, navigation, location list, and account menu.
+- Primary actions use restrained slate surfaces; secondary actions use white outlines, with indigo reserved for focus and selection.
 - File and folder operations act on the selected provider and path.
+- Uploads can be selected or dropped into the file workspace; show batch progress and report partial failures explicitly.
+- Keep active share links copyable from the Shared Links page; explain when older hash-only links cannot be recovered.
 - Confirm destructive operations in an accessible in-app dialog, never a browser-native prompt.
 - Show explicit busy, empty, and provider-error states; do not silently substitute stale or catalogue data.
 - Keep file and folder names, path, type, and provider-supplied size/date as the primary scan targets.

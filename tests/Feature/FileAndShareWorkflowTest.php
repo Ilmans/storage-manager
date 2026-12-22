@@ -84,10 +84,25 @@ class FileAndShareWorkflowTest extends TestCase
 
         $this->assertSame(hash('sha256', $created['token']), $created['share']->token_hash);
         $this->assertNotSame($created['token'], $created['share']->token_hash);
+        $this->assertSame($created['token'], $created['share']->token_encrypted);
+        $this->assertNotSame($created['token'], $created['share']->getRawOriginal('token_encrypted'));
         $this->assertSame($created['share']->id, app(ShareLinkService::class)->findActive($created['token'])->id);
+
+        $this->actingAs($owner)
+            ->get(route('shares.index'))
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('shares/index')
+                ->where('profiles.0.id', $profile->id)
+                ->where('shares.0.share_url', route('share.show', $created['token'])));
 
         $this->travel(2)->days();
         $this->get(route('share.show', $created['token']))->assertNotFound();
+
+        $this->actingAs($owner)
+            ->get(route('shares.index'))
+            ->assertInertia(fn ($page) => $page
+                ->where('shares.0.share_url', null));
     }
 
     public function test_non_owner_cannot_access_the_private_file_workspace(): void

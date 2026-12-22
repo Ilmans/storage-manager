@@ -10,6 +10,7 @@ use App\Services\Storage\StorageDiskFactory;
 use App\Services\Storage\StorageProfileService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -244,6 +245,28 @@ class StorageObjectWorkflowTest extends TestCase
         $url = session('share_url');
         $token = basename(parse_url($url, PHP_URL_PATH));
         $this->assertSame($share->id, app(ShareLinkService::class)->findActive($token)->id);
+    }
+
+    public function test_sharing_a_live_object_parses_its_expiration_date(): void
+    {
+        [$owner, $profile] = $this->createLocalProfile();
+        app(StorageDiskFactory::class)->make($profile)->put('expires.pdf', 'private report');
+        $expiresAt = now()->addDays(7)->toIso8601String();
+
+        $this->actingAs($owner)
+            ->post(route('storage.objects.share', $profile), [
+                'path' => 'expires.pdf',
+                'expires_at' => $expiresAt,
+                'allow_download' => true,
+            ])
+            ->assertRedirect()
+            ->assertSessionHas('share_url');
+
+        $share = ShareLink::query()->firstOrFail();
+        $this->assertSame(
+            Carbon::parse($expiresAt)->toDateTimeString(),
+            $share->expires_at?->toDateTimeString(),
+        );
     }
 
     public function test_sharing_a_live_s3_object_copies_it_to_local_storage(): void

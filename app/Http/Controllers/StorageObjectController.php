@@ -13,6 +13,7 @@ use App\Services\Storage\StorageObjectManager;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -199,7 +200,7 @@ class StorageObjectController extends Controller
             $request->user(),
             $profile,
             $data['path'],
-            $data['expires_at'] ?? null,
+            isset($data['expires_at']) ? Carbon::parse($data['expires_at']) : null,
             (bool) ($data['allow_download'] ?? true),
         );
 

@@ -32,6 +32,7 @@ class ShareLinkService
         $share = $owner->shareLinks()->create([
             'file_entry_id' => $file->id,
             'token_hash' => hash('sha256', $token),
+            'token_encrypted' => $token,
             'expires_at' => $expiresAt,
             'allow_download' => $allowDownload,
         ]);

@@ -1,4 +1,9 @@
-import { type FormEvent, useState } from 'react';
+import {
+    type DragEvent as ReactDragEvent,
+    type FormEvent,
+    useRef,
+    useState,
+} from 'react';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     ArrowDownToLine,
@@ -12,22 +17,20 @@ import {
     Folder,
     FolderPlus,
     HardDrive,
-    Link2,
     LoaderCircle,
-    Menu,
     MoreHorizontal,
     Pencil,
     Plus,
     Search,
-    Settings2,
     Share2,
-    ShieldCheck,
     Trash2,
     Upload,
     X,
 } from 'lucide-react';
 import ConfirmActionDialog from '@/components/confirm-action-dialog';
 import InputError from '@/components/input-error';
+import WorkspaceButton from '@/components/workspace-button';
+import WorkspaceLayout from '@/components/workspace-layout';
 import {
     Dialog,
     DialogContent,
@@ -69,6 +72,19 @@ type Breadcrumb = {
     path: string;
 };
 
+type UploadProgress = {
+    currentName: string;
+    completed: number;
+    total: number;
+    percentage: number;
+};
+
+type UploadDestination = {
+    profileId: number;
+    profileName: string;
+    path: string;
+};
+
 type Props = {
     profiles: Profile[];
     profile: ActiveProfile | null;
@@ -85,9 +101,6 @@ type Props = {
 
 const fieldClass =
     'h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15';
-const secondaryButton =
-    'inline-flex h-10 items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-50';
-
 function formatDate(value: string | null): string {
     if (!value) {
         return 'Date unavailable';
@@ -244,12 +257,24 @@ export default function FilesIndex({
     flash,
 }: Props) {
     const page = usePage<Props>().props;
+    const shareUrl = flash?.shareUrl;
     const [search, setSearch] = useState('');
-    const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [loadingMessage, setLoadingMessage] = useState('Loading storage…');
     const [folderDialogOpen, setFolderDialogOpen] = useState(false);
     const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
+    const [uploadSelection, setUploadSelection] = useState<globalThis.File[]>(
+        [],
+    );
+    const [isDropActive, setIsDropActive] = useState(false);
+    const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(
+        null,
+    );
+    const [uploadFeedback, setUploadFeedback] = useState<{
+        kind: 'success' | 'error';
+        message: string;
+    } | null>(null);
+    const [uploadIssues, setUploadIssues] = useState<string[]>([]);
     const [renameTarget, setRenameTarget] = useState<StorageEntry | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<StorageEntry | null>(null);
     const [shareTarget, setShareTarget] = useState<StorageEntry | null>(null);
@@ -257,9 +282,6 @@ export default function FilesIndex({
     const [expiryDays, setExpiryDays] = useState('7');
 
     const folderForm = useForm({ name: '' });
-    const uploadForm = useForm<{ file: globalThis.File | null }>({
-        file: null,
-    });
     const renameForm = useForm({
         path: '',
         name: '',
@@ -270,6 +292,13 @@ export default function FilesIndex({
         expires_at: '',
         allow_download: true,
     });
+    const uploadQueue = useRef<globalThis.File[]>([]);
+    const uploadDestination = useRef<UploadDestination | null>(null);
+    const uploadTotal = useRef(0);
+    const uploadSucceeded = useRef(0);
+    const uploadFailures = useRef<string[]>([]);
+    const uploadRunning = useRef(false);
+    const closeUploadDialogOnFinish = useRef(false);
 
     const normalizedSearch = search.trim().toLocaleLowerCase();
     const filteredFolders = entries.filter(
@@ -288,6 +317,15 @@ export default function FilesIndex({
             return;
         }
 
+        if (uploadRunning.current) {
+            setUploadFeedback({
+                kind: 'error',
+                message:
+                    'Wait for the current uploads to finish before changing folders.',
+            });
+            return;
+        }
+
         setLoadingMessage(message);
         setIsLoading(true);
         router.get(
@@ -301,7 +339,6 @@ export default function FilesIndex({
                 preserveScroll: false,
                 onSuccess: () => {
                     setSearch('');
-                    setMobileNavOpen(false);
                 },
                 onFinish: () => setIsLoading(false),
             },
@@ -313,10 +350,18 @@ export default function FilesIndex({
             return;
         }
 
+        if (uploadRunning.current) {
+            setUploadFeedback({
+                kind: 'error',
+                message:
+                    'Wait for the current uploads to finish before changing locations.',
+            });
+            return;
+        }
+
         setLoadingMessage(`Opening ${nextProfile.name}…`);
         setIsLoading(true);
         setSearch('');
-        setMobileNavOpen(false);
         router.get(
             '/files',
             { profile: nextProfile.id },
@@ -344,21 +389,150 @@ export default function FilesIndex({
         });
     }
 
-    function submitUpload(event: FormEvent) {
-        event.preventDefault();
-        if (!profile || !uploadForm.data.file) {
+    function finishUploadQueue() {
+        const destination = uploadDestination.current;
+        const failures = uploadFailures.current;
+        const succeeded = uploadSucceeded.current;
+
+        uploadRunning.current = false;
+        uploadDestination.current = null;
+        setUploadProgress(null);
+        setUploadSelection([]);
+        setUploadIssues(failures);
+
+        if (closeUploadDialogOnFinish.current) {
+            setUploadDialogOpen(false);
+        }
+        closeUploadDialogOnFinish.current = false;
+
+        if (failures.length > 0) {
+            setUploadFeedback({
+                kind: 'error',
+                message: `${succeeded} of ${uploadTotal.current} files uploaded; ${failures.length} failed.`,
+            });
             return;
         }
 
-        uploadForm.transform((data) => ({ ...data, path }));
-        uploadForm.post(`/storage/${profile.id}/objects/upload`, {
-            forceFormData: true,
-            preserveScroll: true,
-            onSuccess: () => {
-                uploadForm.reset();
-                setUploadDialogOpen(false);
-            },
+        setUploadFeedback({
+            kind: 'success',
+            message: `Uploaded ${succeeded} file${succeeded === 1 ? '' : 's'} to ${destination?.profileName ?? 'storage'}.`,
         });
+    }
+
+    function sendNextUpload() {
+        const file = uploadQueue.current.shift();
+        const destination = uploadDestination.current;
+
+        if (!file || !destination) {
+            finishUploadQueue();
+            return;
+        }
+
+        setUploadProgress({
+            currentName: file.name,
+            completed: uploadSucceeded.current + uploadFailures.current.length,
+            total: uploadTotal.current,
+            percentage: 0,
+        });
+
+        let succeeded = false;
+        let failed = false;
+        router.post(
+            `/storage/${destination.profileId}/objects/upload`,
+            { file, path: destination.path },
+            {
+                forceFormData: true,
+                preserveScroll: true,
+                onProgress: (progress) =>
+                    setUploadProgress((current) =>
+                        current
+                            ? {
+                                  ...current,
+                                  percentage: progress?.percentage ?? 0,
+                              }
+                            : current,
+                    ),
+                onSuccess: () => {
+                    succeeded = true;
+                    uploadSucceeded.current += 1;
+                },
+                onError: (errors) => {
+                    failed = true;
+                    const message =
+                        errors.file ??
+                        Object.values(errors)[0] ??
+                        'The storage provider rejected this upload.';
+                    uploadFailures.current.push(`${file.name}: ${message}`);
+                },
+                onFinish: () => {
+                    if (!succeeded && !failed) {
+                        uploadFailures.current.push(
+                            `${file.name}: Upload did not complete. Check the storage location and try again.`,
+                        );
+                    }
+
+                    if (uploadQueue.current.length > 0) {
+                        sendNextUpload();
+                        return;
+                    }
+
+                    finishUploadQueue();
+                },
+            },
+        );
+    }
+
+    function queueUploads(files: globalThis.File[], closeDialog: boolean) {
+        if (!profile || files.length === 0) {
+            return;
+        }
+
+        if (uploadRunning.current) {
+            setUploadFeedback({
+                kind: 'error',
+                message:
+                    'Wait for the current uploads to finish before starting another batch.',
+            });
+            return;
+        }
+
+        uploadRunning.current = true;
+        uploadQueue.current = [...files];
+        uploadDestination.current = {
+            profileId: profile.id,
+            profileName: profile.name,
+            path,
+        };
+        uploadTotal.current = files.length;
+        uploadSucceeded.current = 0;
+        uploadFailures.current = [];
+        closeUploadDialogOnFinish.current = closeDialog;
+        setUploadFeedback(null);
+        setUploadIssues([]);
+        sendNextUpload();
+    }
+
+    function submitUpload(event: FormEvent) {
+        event.preventDefault();
+        queueUploads(uploadSelection, true);
+    }
+
+    function openUploadDialog() {
+        setUploadSelection([]);
+        setUploadFeedback(null);
+        setUploadIssues([]);
+        setUploadDialogOpen(true);
+    }
+
+    function addSelectedFiles(files: FileList | globalThis.File[]) {
+        const incoming = Array.from(files);
+        if (incoming.length === 0) {
+            return;
+        }
+
+        setUploadSelection((selected) => [...selected, ...incoming]);
+        setUploadFeedback(null);
+        setUploadIssues([]);
     }
 
     function openRename(entry: StorageEntry) {
@@ -369,6 +543,32 @@ export default function FilesIndex({
             type: entry.type,
         });
         setRenameTarget(entry);
+    }
+
+    function isFileDrag(event: ReactDragEvent<HTMLElement>) {
+        return event.dataTransfer.types.includes('Files');
+    }
+
+    function handleWorkspaceDrop(event: ReactDragEvent<HTMLDivElement>) {
+        if (!isFileDrag(event)) {
+            return;
+        }
+
+        event.preventDefault();
+        setIsDropActive(false);
+        queueUploads(Array.from(event.dataTransfer.files), false);
+    }
+
+    function handleWorkspaceDragLeave(event: ReactDragEvent<HTMLDivElement>) {
+        const { currentTarget, relatedTarget } = event;
+        if (
+            relatedTarget instanceof Node &&
+            currentTarget.contains(relatedTarget)
+        ) {
+            return;
+        }
+
+        setIsDropActive(false);
     }
 
     function submitRename(event: FormEvent) {
@@ -432,488 +632,416 @@ export default function FilesIndex({
     }
 
     const profileError =
-        page.errors?.profile ||
-        page.errors?.path ||
-        page.errors?.file ||
-        page.errors?.name;
+        page.errors?.profile || page.errors?.path || page.errors?.name;
+
+    const currentFolderName =
+        breadcrumbs.length > 0
+            ? breadcrumbs[breadcrumbs.length - 1].name
+            : null;
 
     return (
         <>
             <Head title="Files" />
-            <div className="min-h-screen bg-[#f7f8fb] text-slate-900">
-                {mobileNavOpen && (
-                    <button
-                        type="button"
-                        aria-label="Close navigation"
-                        onClick={() => setMobileNavOpen(false)}
-                        className="fixed inset-0 z-40 bg-slate-950/25 md:hidden"
-                    />
-                )}
-                <aside
-                    className={`fixed inset-y-0 left-0 z-50 flex w-[264px] flex-col border-r border-slate-200 bg-white transition-transform duration-200 md:translate-x-0 ${mobileNavOpen ? 'translate-x-0' : '-translate-x-full'}`}
+            <WorkspaceLayout
+                activeSection="files"
+                profiles={profiles}
+                activeProfileId={profile?.id}
+                pageTitle={profile?.name ?? 'My files'}
+                onProfileSelect={switchProfile}
+            >
+                <div
+                    className="relative min-h-[calc(100svh-5rem)] pt-7 sm:pt-9"
+                    onDragEnter={(event) => {
+                        if (profile && isFileDrag(event)) {
+                            event.preventDefault();
+                            setIsDropActive(true);
+                        }
+                    }}
+                    onDragOver={(event) => {
+                        if (profile && isFileDrag(event)) {
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = 'copy';
+                        }
+                    }}
+                    onDragLeave={handleWorkspaceDragLeave}
+                    onDrop={handleWorkspaceDrop}
                 >
-                    <div className="flex h-[76px] items-center gap-3 border-b border-slate-100 px-6">
-                        <span className="grid size-10 place-items-center rounded-xl bg-indigo-600 text-white">
-                            <Cloud className="size-5" />
-                        </span>
-                        <div>
-                            <p className="text-[16px] font-bold tracking-[-0.025em] text-slate-950">
-                                MPVault
-                            </p>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                                Personal workspace
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => setMobileNavOpen(false)}
-                            className="ml-auto grid size-9 place-items-center rounded-md text-slate-500 hover:bg-slate-100 md:hidden"
-                            aria-label="Close navigation"
-                        >
-                            <X className="size-4" />
-                        </button>
-                    </div>
-
-                    <nav
-                        aria-label="Main navigation"
-                        className="space-y-1 px-3 py-5"
-                    >
-                        <Link
-                            href="/files"
-                            onClick={() => setMobileNavOpen(false)}
-                            aria-current="page"
-                            className="flex h-11 items-center gap-3 rounded-lg bg-indigo-50 px-3 text-sm font-semibold text-indigo-900"
-                        >
-                            <Folder className="size-[18px]" />
-                            My files
-                        </Link>
-                        <Link
-                            href="/shares"
-                            onClick={() => setMobileNavOpen(false)}
-                            className="flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-950"
-                        >
-                            <Link2 className="size-[18px]" />
-                            Shared links
-                        </Link>
-                    </nav>
-
-                    <div className="flex items-center justify-between px-6 pt-3 pb-2">
-                        <h2 className="text-xs font-semibold text-slate-500">
-                            Storage locations
-                        </h2>
-                        <Link
-                            href="/storage"
-                            className="grid size-8 place-items-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-                            aria-label="Manage storage locations"
-                            title="Manage storage locations"
-                        >
-                            <Settings2 className="size-4" />
-                        </Link>
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-                        {profiles.length ? (
-                            <div className="space-y-1">
-                                {profiles.map((item) => {
-                                    const selected = item.id === profile?.id;
-                                    const Icon =
-                                        item.driver === 'local'
-                                            ? HardDrive
-                                            : Cloud;
-
-                                    return (
-                                        <button
-                                            key={item.id}
-                                            type="button"
-                                            disabled={!item.is_active}
-                                            onClick={() => switchProfile(item)}
-                                            aria-current={
-                                                selected
-                                                    ? 'location'
-                                                    : undefined
-                                            }
-                                            className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left transition focus-visible:ring-2 focus-visible:ring-indigo-500/30 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${selected ? 'bg-slate-100 text-slate-950' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-950'}`}
-                                        >
-                                            <Icon
-                                                className={`size-[18px] shrink-0 ${selected ? 'text-indigo-700' : 'text-slate-500'}`}
-                                            />
-                                            <span className="min-w-0 flex-1">
-                                                <span className="block truncate text-[13px] font-medium">
-                                                    {item.name}
-                                                </span>
-                                                <span className="mt-0.5 block text-[11px] text-slate-500">
-                                                    {item.driver === 'local'
-                                                        ? 'Local storage'
-                                                        : 'S3-compatible'}
-                                                </span>
-                                            </span>
-                                            {item.is_default && (
-                                                <span
-                                                    className="size-1.5 shrink-0 rounded-full bg-indigo-500"
-                                                    title="Default location"
-                                                />
-                                            )}
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                        ) : (
-                            <p className="px-3 py-3 text-sm leading-6 text-slate-500">
-                                Connect a storage location to start browsing.
-                            </p>
-                        )}
-                        <Link
-                            href="/storage"
-                            onClick={() => setMobileNavOpen(false)}
-                            className="mt-3 flex h-10 items-center gap-2 rounded-lg px-3 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-950"
-                        >
-                            <Plus className="size-4" />
-                            Add a location
-                        </Link>
-                    </div>
-
-                    <div className="border-t border-slate-100 px-5 py-4">
-                        <p className="flex items-start gap-2.5 text-xs leading-5 text-slate-500">
-                            <ShieldCheck className="mt-0.5 size-4 shrink-0 text-slate-400" />
-                            Files stay in their connected storage. Only share
-                            copies are catalogued.
-                        </p>
-                    </div>
-                </aside>
-
-                <main className="min-h-screen md:pl-[264px]">
-                    <div className="mx-auto max-w-[1680px] px-5 pb-12 sm:px-8 lg:px-10">
-                        <div className="flex h-[68px] items-center gap-3 border-b border-slate-200/80 md:hidden">
-                            <button
-                                type="button"
-                                onClick={() => setMobileNavOpen(true)}
-                                className="grid size-10 place-items-center rounded-lg border border-slate-200 bg-white text-slate-700"
-                                aria-label="Open navigation"
-                                aria-expanded={mobileNavOpen}
-                            >
-                                <Menu className="size-[18px]" />
-                            </button>
-                            <span className="truncate text-sm font-semibold text-slate-900">
-                                {profile?.name ?? 'MPVault'}
-                            </span>
-                        </div>
-
-                        <div className="pt-7 sm:pt-9">
-                            {profile && (
-                                <nav
-                                    aria-label="Current folder"
-                                    className="mb-5 flex min-w-0 items-center gap-2 overflow-x-auto text-sm whitespace-nowrap"
-                                >
-                                    <Link
-                                        href={`/files?profile=${profile.id}`}
-                                        className={
-                                            path
-                                                ? 'text-slate-500 transition hover:text-indigo-800'
-                                                : 'font-semibold text-slate-900'
-                                        }
+                    <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
+                        <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-3">
+                                {profile && path && currentFolderName ? (
+                                    <nav
+                                        aria-label="Breadcrumb"
+                                        className="min-w-0"
                                     >
-                                        {profile.name}
-                                    </Link>
-                                    {breadcrumbs.map((item, index) => (
-                                        <span
-                                            key={item.path}
-                                            className="flex min-w-0 items-center gap-2"
-                                        >
-                                            <ChevronRight className="size-4 shrink-0 text-slate-400" />
-                                            {index ===
-                                            breadcrumbs.length - 1 ? (
-                                                <span className="max-w-48 truncate font-semibold text-slate-900">
-                                                    {item.name}
-                                                </span>
-                                            ) : (
+                                        <ol className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                            <li className="min-w-0">
                                                 <Link
-                                                    href={`/files?profile=${profile.id}&path=${encodeURIComponent(item.path)}`}
-                                                    className="max-w-40 truncate text-slate-500 transition hover:text-indigo-800"
+                                                    href={`/files?profile=${profile.id}`}
+                                                    className="block max-w-40 truncate text-sm font-medium text-slate-500 transition hover:text-indigo-800"
                                                 >
-                                                    {item.name}
+                                                    {profile.name}
                                                 </Link>
-                                            )}
-                                        </span>
+                                            </li>
+                                            {breadcrumbs.map((item, index) => (
+                                                <li
+                                                    key={item.path}
+                                                    aria-current={
+                                                        index ===
+                                                        breadcrumbs.length - 1
+                                                            ? 'page'
+                                                            : undefined
+                                                    }
+                                                    className="flex min-w-0 items-center gap-2"
+                                                >
+                                                    <ChevronRight className="size-4 shrink-0 text-slate-400" />
+                                                    {index ===
+                                                    breadcrumbs.length - 1 ? (
+                                                        <h1 className="max-w-[min(70vw,32rem)] truncate text-[27px] font-semibold tracking-[-0.035em] text-slate-950 sm:text-[30px]">
+                                                            {item.name}
+                                                        </h1>
+                                                    ) : (
+                                                        <Link
+                                                            href={`/files?profile=${profile.id}&path=${encodeURIComponent(item.path)}`}
+                                                            className="block max-w-40 truncate text-sm font-medium text-slate-500 transition hover:text-indigo-800"
+                                                        >
+                                                            {item.name}
+                                                        </Link>
+                                                    )}
+                                                </li>
+                                            ))}
+                                        </ol>
+                                    </nav>
+                                ) : (
+                                    <h1 className="truncate text-[27px] font-semibold tracking-[-0.035em] text-slate-950 sm:text-[30px]">
+                                        {profile?.name ?? 'Your files'}
+                                    </h1>
+                                )}
+                                {profile && (
+                                    <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600">
+                                        {profile.driver === 'local' ? (
+                                            <HardDrive className="size-3.5" />
+                                        ) : (
+                                            <Cloud className="size-3.5" />
+                                        )}
+                                        {profile.driver === 'local'
+                                            ? 'Local'
+                                            : 'S3-compatible'}
+                                    </span>
+                                )}
+                            </div>
+                            {profile ? (
+                                <p className="mt-2 text-sm text-slate-600">
+                                    {folderCount} folder
+                                    {folderCount === 1 ? '' : 's'} · {fileCount}{' '}
+                                    file
+                                    {fileCount === 1 ? '' : 's'} ·{' '}
+                                    {formatBytes(usedBytes)} in this location
+                                </p>
+                            ) : (
+                                <p className="mt-2 max-w-xl text-sm leading-6 text-slate-600">
+                                    Connect a local or S3-compatible location to
+                                    browse its live files.
+                                </p>
+                            )}
+                        </div>
+
+                        {profile && (
+                            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                                <WorkspaceButton
+                                    tone="secondary"
+                                    size="lg"
+                                    type="button"
+                                    onClick={() => setFolderDialogOpen(true)}
+                                >
+                                    <FolderPlus className="size-4" />
+                                    New folder
+                                </WorkspaceButton>
+                                <WorkspaceButton
+                                    tone="primary"
+                                    size="lg"
+                                    type="button"
+                                    onClick={openUploadDialog}
+                                    disabled={uploadProgress !== null}
+                                >
+                                    <Upload className="size-4" />
+                                    Upload
+                                </WorkspaceButton>
+                            </div>
+                        )}
+                    </div>
+
+                    {uploadProgress && (
+                        <div
+                            role="status"
+                            aria-live="polite"
+                            className="mt-5 flex items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3"
+                        >
+                            <LoaderCircle className="size-4 shrink-0 animate-spin text-indigo-700" />
+                            <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-medium text-indigo-950">
+                                    Uploading {uploadProgress.currentName} ·{' '}
+                                    {uploadProgress.completed + 1} of{' '}
+                                    {uploadProgress.total}
+                                </p>
+                                <div
+                                    role="progressbar"
+                                    aria-label={`Uploading ${uploadProgress.currentName}`}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-valuenow={uploadProgress.percentage}
+                                    className="mt-2 h-1.5 overflow-hidden rounded-full bg-indigo-100"
+                                >
+                                    <div
+                                        className="h-full rounded-full bg-indigo-700 transition-[width] duration-150"
+                                        style={{
+                                            width: `${uploadProgress.percentage}%`,
+                                        }}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {uploadFeedback && (
+                        <div
+                            role={
+                                uploadFeedback.kind === 'error'
+                                    ? 'alert'
+                                    : 'status'
+                            }
+                            className={`mt-5 rounded-lg border px-4 py-3 text-sm ${
+                                uploadFeedback.kind === 'error'
+                                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                            }`}
+                        >
+                            <p className="font-medium">
+                                {uploadFeedback.message}
+                            </p>
+                            {uploadIssues.length > 0 && (
+                                <ul className="mt-2 list-inside list-disc space-y-1">
+                                    {uploadIssues.slice(0, 3).map((issue) => (
+                                        <li key={issue}>{issue}</li>
                                     ))}
-                                </nav>
+                                    {uploadIssues.length > 3 && (
+                                        <li>
+                                            And {uploadIssues.length - 3} more
+                                            upload errors.
+                                        </li>
+                                    )}
+                                </ul>
+                            )}
+                        </div>
+                    )}
+
+                    {shareUrl && (
+                        <div className="mt-6 flex flex-wrap items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-950">
+                            <Check className="size-4 shrink-0 text-indigo-700" />
+                            <span className="font-semibold">
+                                Local share copy created.
+                            </span>
+                            <a
+                                href={shareUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="min-w-0 break-all underline decoration-indigo-300 underline-offset-4"
+                            >
+                                {shareUrl}
+                            </a>
+                        </div>
+                    )}
+                    {flash?.status && !flash.shareUrl && !uploadFeedback && (
+                        <p className="mt-6 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-700">
+                            {flash.status}
+                        </p>
+                    )}
+                    {profileError && (
+                        <p
+                            role="alert"
+                            className="mt-6 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+                        >
+                            {profileError}
+                        </p>
+                    )}
+
+                    {profile ? (
+                        <>
+                            <div className="mt-7 flex flex-wrap items-center justify-end gap-4 border-b border-slate-200 pb-4">
+                                <label className="relative w-full sm:w-64">
+                                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="search"
+                                        value={search}
+                                        onChange={(event) =>
+                                            setSearch(event.target.value)
+                                        }
+                                        placeholder="Search this folder"
+                                        aria-label="Search this folder"
+                                        className={`${fieldClass} pl-9`}
+                                    />
+                                </label>
+                            </div>
+
+                            {filteredFolders.length > 0 && (
+                                <section className="mt-7">
+                                    <div className="mb-4 flex items-baseline justify-between gap-4">
+                                        <h3 className="text-[17px] font-semibold text-slate-900">
+                                            Folders
+                                        </h3>
+                                        <span className="text-sm text-slate-500">
+                                            {filteredFolders.length}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                                        {filteredFolders.map((entry) => (
+                                            <EntryCard
+                                                key={entry.path}
+                                                entry={entry}
+                                                profileId={profile.id}
+                                                canShare={canShare}
+                                                onOpen={(folderPath) =>
+                                                    visit(
+                                                        folderPath,
+                                                        'Opening folder…',
+                                                    )
+                                                }
+                                                onRename={openRename}
+                                                onDelete={setDeleteTarget}
+                                                onShare={openShare}
+                                            />
+                                        ))}
+                                    </div>
+                                </section>
                             )}
 
-                            <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
-                                <div className="min-w-0">
-                                    <div className="flex flex-wrap items-center gap-3">
-                                        <h1 className="truncate text-[27px] font-semibold tracking-[-0.035em] text-slate-950 sm:text-[30px]">
-                                            {profile?.name ?? 'Your files'}
-                                        </h1>
-                                        {profile && (
-                                            <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600">
-                                                {profile.driver === 'local' ? (
-                                                    <HardDrive className="size-3.5" />
-                                                ) : (
-                                                    <Cloud className="size-3.5" />
-                                                )}
-                                                {profile.driver === 'local'
-                                                    ? 'Local'
-                                                    : 'S3-compatible'}
-                                            </span>
-                                        )}
+                            {filteredFiles.length > 0 && (
+                                <section className="mt-9">
+                                    <div className="mb-4 flex items-baseline justify-between gap-4">
+                                        <h3 className="text-[17px] font-semibold text-slate-900">
+                                            Files
+                                        </h3>
+                                        <span className="text-sm text-slate-500">
+                                            {filteredFiles.length}
+                                        </span>
                                     </div>
-                                    {profile ? (
-                                        <p className="mt-2 text-sm text-slate-600">
-                                            {folderCount} folder
-                                            {folderCount === 1
-                                                ? ''
-                                                : 's'} ·{' '}
-                                            {fileCount} file
-                                            {fileCount === 1 ? '' : 's'} ·{' '}
-                                            {formatBytes(usedBytes)} in this
-                                            location
-                                        </p>
-                                    ) : (
-                                        <p className="mt-2 max-w-xl text-sm leading-6 text-slate-600">
-                                            Connect a local or S3-compatible
-                                            location to browse its live files.
-                                        </p>
-                                    )}
-                                </div>
+                                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                                        {filteredFiles.map((entry) => (
+                                            <EntryCard
+                                                key={entry.path}
+                                                entry={entry}
+                                                profileId={profile.id}
+                                                canShare={canShare}
+                                                onOpen={(folderPath) =>
+                                                    visit(
+                                                        folderPath,
+                                                        'Opening folder…',
+                                                    )
+                                                }
+                                                onRename={openRename}
+                                                onDelete={setDeleteTarget}
+                                                onShare={openShare}
+                                            />
+                                        ))}
+                                    </div>
+                                </section>
+                            )}
 
-                                {profile && (
-                                    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-                                        <button
+                            {entries.length === 0 ? (
+                                <div className="mt-8 rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
+                                    <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-slate-50 text-slate-500">
+                                        <Folder className="size-7" />
+                                    </span>
+                                    <h3 className="mt-5 text-base font-semibold text-slate-900">
+                                        This folder is empty
+                                    </h3>
+                                    <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">
+                                        Create a folder or upload a file
+                                        directly to this storage location.
+                                    </p>
+                                    <div className="mt-5 flex justify-center gap-2">
+                                        <WorkspaceButton
+                                            tone="secondary"
+                                            size="lg"
                                             type="button"
                                             onClick={() =>
                                                 setFolderDialogOpen(true)
                                             }
-                                            className={secondaryButton}
                                         >
                                             <FolderPlus className="size-4" />
                                             New folder
-                                        </button>
-                                        <button
+                                        </WorkspaceButton>
+                                        <WorkspaceButton
+                                            tone="primary"
+                                            size="lg"
                                             type="button"
-                                            onClick={() =>
-                                                setUploadDialogOpen(true)
-                                            }
-                                            className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-slate-900/30 focus-visible:outline-none disabled:opacity-50"
+                                            onClick={openUploadDialog}
+                                            disabled={uploadProgress !== null}
                                         >
                                             <Upload className="size-4" />
                                             Upload
-                                        </button>
+                                        </WorkspaceButton>
                                     </div>
-                                )}
-                            </div>
-
-                            {flash?.shareUrl && (
-                                <div className="mt-6 flex flex-wrap items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-950">
-                                    <Check className="size-4 shrink-0 text-indigo-700" />
-                                    <span className="font-semibold">
-                                        Local share copy created.
-                                    </span>
-                                    <a
-                                        href={flash.shareUrl}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="min-w-0 break-all underline decoration-indigo-300 underline-offset-4"
-                                    >
-                                        {flash.shareUrl}
-                                    </a>
                                 </div>
-                            )}
-                            {flash?.status && !flash.shareUrl && (
-                                <p className="mt-6 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-700">
-                                    {flash.status}
-                                </p>
-                            )}
-                            {profileError && (
-                                <p
-                                    role="alert"
-                                    className="mt-6 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
-                                >
-                                    {profileError}
-                                </p>
-                            )}
-
-                            {profile ? (
-                                <>
-                                    <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-                                        <div>
-                                            <h2 className="text-lg font-semibold tracking-[-0.02em] text-slate-950">
-                                                Contents
-                                            </h2>
-                                            <p className="mt-1 text-sm text-slate-500">
-                                                Live items from{' '}
-                                                {profile.driver === 'local'
-                                                    ? 'private local storage'
-                                                    : 'your connected bucket'}
-                                                .
-                                            </p>
-                                        </div>
-                                        <label className="relative w-full sm:w-64">
-                                            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-                                            <input
-                                                type="search"
-                                                value={search}
-                                                onChange={(event) =>
-                                                    setSearch(
-                                                        event.target.value,
-                                                    )
-                                                }
-                                                placeholder="Search this folder"
-                                                aria-label="Search this folder"
-                                                className={`${fieldClass} pl-9`}
-                                            />
-                                        </label>
-                                    </div>
-
-                                    {filteredFolders.length > 0 && (
-                                        <section className="mt-7">
-                                            <div className="mb-4 flex items-baseline justify-between gap-4">
-                                                <h3 className="text-[17px] font-semibold text-slate-900">
-                                                    Folders
-                                                </h3>
-                                                <span className="text-sm text-slate-500">
-                                                    {filteredFolders.length}
-                                                </span>
-                                            </div>
-                                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                                                {filteredFolders.map(
-                                                    (entry) => (
-                                                        <EntryCard
-                                                            key={entry.path}
-                                                            entry={entry}
-                                                            profileId={
-                                                                profile.id
-                                                            }
-                                                            canShare={canShare}
-                                                            onOpen={(
-                                                                folderPath,
-                                                            ) =>
-                                                                visit(
-                                                                    folderPath,
-                                                                    'Opening folder…',
-                                                                )
-                                                            }
-                                                            onRename={
-                                                                openRename
-                                                            }
-                                                            onDelete={
-                                                                setDeleteTarget
-                                                            }
-                                                            onShare={openShare}
-                                                        />
-                                                    ),
-                                                )}
-                                            </div>
-                                        </section>
-                                    )}
-
-                                    {filteredFiles.length > 0 && (
-                                        <section className="mt-9">
-                                            <div className="mb-4 flex items-baseline justify-between gap-4">
-                                                <h3 className="text-[17px] font-semibold text-slate-900">
-                                                    Files
-                                                </h3>
-                                                <span className="text-sm text-slate-500">
-                                                    {filteredFiles.length}
-                                                </span>
-                                            </div>
-                                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                                                {filteredFiles.map((entry) => (
-                                                    <EntryCard
-                                                        key={entry.path}
-                                                        entry={entry}
-                                                        profileId={profile.id}
-                                                        canShare={canShare}
-                                                        onOpen={(folderPath) =>
-                                                            visit(
-                                                                folderPath,
-                                                                'Opening folder…',
-                                                            )
-                                                        }
-                                                        onRename={openRename}
-                                                        onDelete={
-                                                            setDeleteTarget
-                                                        }
-                                                        onShare={openShare}
-                                                    />
-                                                ))}
-                                            </div>
-                                        </section>
-                                    )}
-
-                                    {entries.length === 0 ? (
-                                        <div className="mt-8 rounded-xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-                                            <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-slate-50 text-slate-500">
-                                                <Folder className="size-7" />
-                                            </span>
-                                            <h3 className="mt-5 text-base font-semibold text-slate-900">
-                                                This folder is empty
-                                            </h3>
-                                            <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">
-                                                Create a folder or upload a file
-                                                directly to this storage
-                                                location.
-                                            </p>
-                                            <div className="mt-5 flex justify-center gap-2">
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        setFolderDialogOpen(
-                                                            true,
-                                                        )
-                                                    }
-                                                    className={secondaryButton}
-                                                >
-                                                    <FolderPlus className="size-4" />
-                                                    New folder
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        setUploadDialogOpen(
-                                                            true,
-                                                        )
-                                                    }
-                                                    className="inline-flex h-10 items-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800"
-                                                >
-                                                    <Upload className="size-4" />
-                                                    Upload
-                                                </button>
-                                            </div>
-                                        </div>
-                                    ) : (
-                                        filteredFolders.length === 0 &&
-                                        filteredFiles.length === 0 && (
-                                            <p className="mt-8 rounded-xl border border-slate-200 bg-white px-5 py-12 text-center text-sm text-slate-500">
-                                                No items match “{search}”.
-                                            </p>
-                                        )
-                                    )}
-                                </>
                             ) : (
-                                <section className="mt-9 rounded-xl border border-slate-200 bg-white px-6 py-16 text-center">
-                                    <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-indigo-50 text-indigo-700">
-                                        <HardDrive className="size-7" />
-                                    </span>
-                                    <h2 className="mt-5 text-lg font-semibold text-slate-950">
-                                        Connect a storage location
-                                    </h2>
-                                    <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-600">
-                                        MPVault reads and manages files directly
-                                        in your selected provider. Your ordinary
-                                        files and folders are not copied into
-                                        the database.
+                                filteredFolders.length === 0 &&
+                                filteredFiles.length === 0 && (
+                                    <p className="mt-8 rounded-xl border border-slate-200 bg-white px-5 py-12 text-center text-sm text-slate-500">
+                                        No items match “{search}”.
                                     </p>
-                                    <Link
-                                        href="/storage"
-                                        className="mt-6 inline-flex h-10 items-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800"
-                                    >
-                                        <Plus className="size-4" />
-                                        Connect storage
-                                    </Link>
-                                </section>
+                                )
                             )}
+                        </>
+                    ) : (
+                        <section className="mt-9 rounded-xl border border-slate-200 bg-white px-6 py-16 text-center">
+                            <span className="mx-auto grid size-14 place-items-center rounded-2xl bg-indigo-50 text-indigo-700">
+                                <HardDrive className="size-7" />
+                            </span>
+                            <h2 className="mt-5 text-lg font-semibold text-slate-950">
+                                Connect a storage location
+                            </h2>
+                            <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-600">
+                                MPVault reads and manages files directly in your
+                                selected provider. Your ordinary files and
+                                folders are not copied into the database.
+                            </p>
+                            <WorkspaceButton
+                                asChild
+                                tone="primary"
+                                size="lg"
+                                className="mt-6"
+                            >
+                                <Link href="/storage">
+                                    <Plus className="size-4" />
+                                    Connect storage
+                                </Link>
+                            </WorkspaceButton>
+                        </section>
+                    )}
+
+                    {isDropActive && profile && (
+                        <div
+                            role="status"
+                            aria-live="polite"
+                            className="absolute inset-0 z-40 grid place-items-center rounded-xl border-2 border-dashed border-indigo-500 bg-white/95 p-6"
+                        >
+                            <div className="text-center">
+                                <span className="mx-auto grid size-12 place-items-center rounded-xl bg-indigo-50 text-indigo-700">
+                                    <Upload className="size-6" />
+                                </span>
+                                <p className="mt-3 text-base font-semibold text-slate-950">
+                                    {uploadProgress
+                                        ? 'Wait for the current upload to finish'
+                                        : `Drop files to upload to ${path || profile.name}`}
+                                </p>
+                                <p className="mt-1 text-sm text-slate-600">
+                                    Files are added directly to this storage
+                                    location.
+                                </p>
+                            </div>
                         </div>
-                    </div>
-                </main>
+                    )}
+                </div>
 
                 {isLoading && (
                     <div
@@ -942,7 +1070,173 @@ export default function FilesIndex({
                         </div>
                     </div>
                 )}
-            </div>
+            </WorkspaceLayout>
+
+            <Dialog
+                open={uploadDialogOpen}
+                onOpenChange={(open) => {
+                    if (uploadProgress !== null) {
+                        return;
+                    }
+
+                    setUploadDialogOpen(open);
+                    if (!open) {
+                        setUploadSelection([]);
+                    }
+                }}
+            >
+                <DialogContent className="border-slate-200 bg-white text-slate-950 sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Upload files</DialogTitle>
+                        <DialogDescription className="leading-6 text-slate-600">
+                            Files are uploaded to the current folder in{' '}
+                            {profile?.name ?? 'the selected storage'}.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form onSubmit={submitUpload} className="space-y-4">
+                        {uploadProgress && (
+                            <div
+                                role="status"
+                                aria-live="polite"
+                                className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2.5"
+                            >
+                                <p className="truncate text-sm font-medium text-indigo-950">
+                                    Uploading {uploadProgress.currentName} ·{' '}
+                                    {uploadProgress.completed + 1} of{' '}
+                                    {uploadProgress.total}
+                                </p>
+                                <div
+                                    role="progressbar"
+                                    aria-label={`Uploading ${uploadProgress.currentName}`}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-valuenow={uploadProgress.percentage}
+                                    className="mt-2 h-1.5 overflow-hidden rounded-full bg-indigo-100"
+                                >
+                                    <div
+                                        className="h-full rounded-full bg-indigo-700 transition-[width] duration-150"
+                                        style={{
+                                            width: `${uploadProgress.percentage}%`,
+                                        }}
+                                    />
+                                </div>
+                            </div>
+                        )}
+                        <div
+                            onDragOver={(event) => {
+                                event.preventDefault();
+                                event.dataTransfer.dropEffect = 'copy';
+                            }}
+                            onDrop={(event) => {
+                                event.preventDefault();
+                                addSelectedFiles(event.dataTransfer.files);
+                            }}
+                            className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-7 text-center transition-colors focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/20"
+                        >
+                            <span className="mx-auto grid size-10 place-items-center rounded-lg bg-white text-slate-600 shadow-sm ring-1 ring-slate-200">
+                                <Upload className="size-5" />
+                            </span>
+                            <label
+                                htmlFor="upload-files"
+                                className="mt-3 block cursor-pointer text-sm font-medium text-slate-800"
+                            >
+                                Drop files here or{' '}
+                                <span className="text-indigo-700 underline decoration-indigo-300 underline-offset-4">
+                                    browse
+                                </span>
+                            </label>
+                            <input
+                                id="upload-files"
+                                type="file"
+                                multiple
+                                disabled={uploadProgress !== null}
+                                onChange={(event) => {
+                                    const selected = Array.from(
+                                        event.currentTarget.files ?? [],
+                                    );
+                                    if (selected.length > 0) {
+                                        setUploadSelection(selected);
+                                        setUploadFeedback(null);
+                                        setUploadIssues([]);
+                                    }
+                                    event.currentTarget.value = '';
+                                }}
+                                className="sr-only"
+                            />
+                            <p className="mt-1 text-xs text-slate-500">
+                                Up to 500 MB per file
+                            </p>
+                        </div>
+                        {uploadSelection.length > 0 && (
+                            <ul className="max-h-40 space-y-1.5 overflow-y-auto">
+                                {uploadSelection.map((file, index) => (
+                                    <li
+                                        key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                                        className="flex min-w-0 items-center gap-3 rounded-lg border border-slate-200 px-3 py-2"
+                                    >
+                                        <File className="size-4 shrink-0 text-slate-500" />
+                                        <span className="min-w-0 flex-1 truncate text-sm text-slate-700">
+                                            {file.name}
+                                        </span>
+                                        <span className="shrink-0 text-xs text-slate-500">
+                                            {formatBytes(file.size)}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            disabled={uploadProgress !== null}
+                                            onClick={() =>
+                                                setUploadSelection((selected) =>
+                                                    selected.filter(
+                                                        (_, itemIndex) =>
+                                                            itemIndex !== index,
+                                                    ),
+                                                )
+                                            }
+                                            aria-label={`Remove ${file.name}`}
+                                            className="grid size-7 shrink-0 place-items-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-indigo-500/30 focus-visible:outline-none disabled:opacity-50"
+                                        >
+                                            <X className="size-4" />
+                                        </button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        <DialogFooter>
+                            <WorkspaceButton
+                                tone="secondary"
+                                size="default"
+                                type="button"
+                                disabled={uploadProgress !== null}
+                                onClick={() => {
+                                    setUploadDialogOpen(false);
+                                    setUploadSelection([]);
+                                }}
+                            >
+                                Cancel
+                            </WorkspaceButton>
+                            <WorkspaceButton
+                                tone="primary"
+                                size="default"
+                                type="submit"
+                                disabled={
+                                    uploadSelection.length === 0 ||
+                                    uploadProgress !== null
+                                }
+                            >
+                                {uploadProgress ? (
+                                    <LoaderCircle className="size-4 animate-spin" />
+                                ) : (
+                                    <Upload className="size-4" />
+                                )}
+                                Upload {uploadSelection.length || ''}{' '}
+                                {uploadSelection.length === 1
+                                    ? 'file'
+                                    : 'files'}
+                            </WorkspaceButton>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
 
             <Dialog open={folderDialogOpen} onOpenChange={setFolderDialogOpen}>
                 <DialogContent className="border-slate-200 bg-white text-slate-950 sm:max-w-md">
@@ -972,17 +1266,19 @@ export default function FilesIndex({
                             <InputError message={folderForm.errors.name} />
                         </label>
                         <DialogFooter>
-                            <button
+                            <WorkspaceButton
+                                tone="secondary"
+                                size="default"
                                 type="button"
                                 onClick={() => setFolderDialogOpen(false)}
-                                className={secondaryButton}
                             >
                                 Cancel
-                            </button>
-                            <button
+                            </WorkspaceButton>
+                            <WorkspaceButton
+                                tone="primary"
+                                size="default"
                                 type="submit"
                                 disabled={folderForm.processing}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
                             >
                                 {folderForm.processing ? (
                                     <LoaderCircle className="size-4 animate-spin" />
@@ -990,65 +1286,7 @@ export default function FilesIndex({
                                     <FolderPlus className="size-4" />
                                 )}
                                 Create folder
-                            </button>
-                        </DialogFooter>
-                    </form>
-                </DialogContent>
-            </Dialog>
-
-            <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>
-                <DialogContent className="border-slate-200 bg-white text-slate-950 sm:max-w-lg">
-                    <DialogHeader>
-                        <DialogTitle>Upload a file</DialogTitle>
-                        <DialogDescription className="leading-6 text-slate-600">
-                            The file will be uploaded to the current folder in{' '}
-                            {profile?.name ?? 'the selected storage'}.
-                        </DialogDescription>
-                    </DialogHeader>
-                    <form onSubmit={submitUpload} className="space-y-4">
-                        <label className="grid gap-2 text-sm font-medium text-slate-700">
-                            Choose file
-                            <input
-                                type="file"
-                                onChange={(event) =>
-                                    uploadForm.setData(
-                                        'file',
-                                        event.target.files?.[0] ?? null,
-                                    )
-                                }
-                                className={`${fieldClass} h-auto min-h-12 py-2 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-slate-700`}
-                            />
-                            <InputError message={uploadForm.errors.file} />
-                        </label>
-                        {uploadForm.data.file && (
-                            <p className="text-sm text-slate-500">
-                                {uploadForm.data.file.name} ·{' '}
-                                {formatBytes(uploadForm.data.file.size)}
-                            </p>
-                        )}
-                        <DialogFooter>
-                            <button
-                                type="button"
-                                onClick={() => setUploadDialogOpen(false)}
-                                className={secondaryButton}
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={
-                                    !uploadForm.data.file ||
-                                    uploadForm.processing
-                                }
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
-                            >
-                                {uploadForm.processing ? (
-                                    <LoaderCircle className="size-4 animate-spin" />
-                                ) : (
-                                    <Upload className="size-4" />
-                                )}
-                                Upload to storage
-                            </button>
+                            </WorkspaceButton>
                         </DialogFooter>
                     </form>
                 </DialogContent>
@@ -1089,17 +1327,19 @@ export default function FilesIndex({
                             />
                         </label>
                         <DialogFooter>
-                            <button
+                            <WorkspaceButton
+                                tone="secondary"
+                                size="default"
                                 type="button"
                                 onClick={() => setRenameTarget(null)}
-                                className={secondaryButton}
                             >
                                 Cancel
-                            </button>
-                            <button
+                            </WorkspaceButton>
+                            <WorkspaceButton
+                                tone="primary"
+                                size="default"
                                 type="submit"
                                 disabled={renameForm.processing}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
                             >
                                 {renameForm.processing ? (
                                     <LoaderCircle className="size-4 animate-spin" />
@@ -1107,7 +1347,7 @@ export default function FilesIndex({
                                     <Check className="size-4" />
                                 )}
                                 Save name
-                            </button>
+                            </WorkspaceButton>
                         </DialogFooter>
                     </form>
                 </DialogContent>
@@ -1167,17 +1407,19 @@ export default function FilesIndex({
                                 }
                             />
                             <DialogFooter>
-                                <button
+                                <WorkspaceButton
+                                    tone="secondary"
+                                    size="default"
                                     type="button"
                                     onClick={() => setShareTarget(null)}
-                                    className={secondaryButton}
                                 >
                                     Cancel
-                                </button>
-                                <button
+                                </WorkspaceButton>
+                                <WorkspaceButton
+                                    tone="primary"
+                                    size="default"
                                     type="submit"
                                     disabled={shareForm.processing}
-                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
                                 >
                                     {shareForm.processing ? (
                                         <LoaderCircle className="size-4 animate-spin" />
@@ -1185,7 +1427,7 @@ export default function FilesIndex({
                                         <Share2 className="size-4" />
                                     )}
                                     Create share link
-                                </button>
+                                </WorkspaceButton>
                             </DialogFooter>
                         </form>
                     )}

@@ -255,7 +255,7 @@ export default function WorkspaceLayout({
                                             {auth.user.name}
                                         </span>
                                         <span className="block truncate text-xs text-slate-500">
-                                            Account settings
+                                            Account & sign out
                                         </span>
                                     </span>
                                 </button>

@@ -9,9 +9,12 @@ import {
     Trash2,
     Wifi,
     FolderOpen,
+    X,
 } from 'lucide-react';
 import ConfirmActionDialog from '@/components/confirm-action-dialog';
 import InputError from '@/components/input-error';
+import WorkspaceButton from '@/components/workspace-button';
+import WorkspaceLayout from '@/components/workspace-layout';
 
 type Profile = {
     id: number;
@@ -44,7 +47,7 @@ type StorageData = {
 };
 
 const inputClass =
-    'h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-emerald-700 focus:ring-4 focus:ring-emerald-700/10';
+    'h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15';
 
 function ProfileForm({ onCancel }: { onCancel: () => void }) {
     const [driver, setDriver] = useState<'local' | 's3'>('local');
@@ -80,13 +83,14 @@ function ProfileForm({ onCancel }: { onCancel: () => void }) {
 
     return (
         <form
+            id="new-storage-location-form"
             onSubmit={submit}
             className="mt-5 rounded-xl border border-slate-200 bg-slate-50/70 p-5"
         >
             <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                     <h3 className="text-sm font-semibold text-slate-900">
-                        Add a storage profile
+                        Add a storage location
                     </h3>
                     <p className="mt-1 text-xs text-slate-600">
                         Connection details stay in MPVault; files and folders
@@ -97,14 +101,16 @@ function ProfileForm({ onCancel }: { onCancel: () => void }) {
                     <button
                         type="button"
                         onClick={() => selectDriver('local')}
-                        className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold transition ${driver === 'local' ? 'bg-emerald-50 text-emerald-900' : 'text-slate-600 hover:text-slate-900'}`}
+                        aria-pressed={driver === 'local'}
+                        className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition ${driver === 'local' ? 'bg-indigo-50 text-indigo-950' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}`}
                     >
                         <HardDrive className="size-3.5" /> Local
                     </button>
                     <button
                         type="button"
                         onClick={() => selectDriver('s3')}
-                        className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold transition ${driver === 's3' ? 'bg-emerald-50 text-emerald-900' : 'text-slate-600 hover:text-slate-900'}`}
+                        aria-pressed={driver === 's3'}
+                        className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition ${driver === 's3' ? 'bg-indigo-50 text-indigo-950' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}`}
                     >
                         <Cloud className="size-3.5" /> S3-compatible
                     </button>
@@ -113,7 +119,7 @@ function ProfileForm({ onCancel }: { onCancel: () => void }) {
 
             <div className="mt-5 grid gap-4 sm:grid-cols-2">
                 <label className="grid gap-1.5 text-xs font-semibold text-slate-700">
-                    Profile name
+                    Location name
                     <input
                         className={inputClass}
                         value={form.data.name}
@@ -144,7 +150,7 @@ function ProfileForm({ onCancel }: { onCancel: () => void }) {
 
             {driver === 'local' ? (
                 <div className="mt-4 flex items-start gap-3 rounded-lg border border-slate-200 bg-white p-4">
-                    <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-700" />
+                    <ShieldCheck className="mt-0.5 size-4 shrink-0 text-indigo-700" />
                     <p className="text-sm leading-6 text-slate-600">
                         Files are kept under MPVault’s private application
                         storage directory. The physical path is managed by the
@@ -226,7 +232,7 @@ function ProfileForm({ onCancel }: { onCancel: () => void }) {
                             onChange={(event) =>
                                 form.setData('path_style', event.target.checked)
                             }
-                            className="size-4 rounded border-slate-300 accent-emerald-700"
+                            className="size-4 rounded border-slate-300 accent-indigo-600"
                         />
                         Use path-style requests
                     </label>
@@ -235,21 +241,22 @@ function ProfileForm({ onCancel }: { onCancel: () => void }) {
 
             <InputError className="mt-3" message={globalErrors?.profile} />
             <div className="mt-5 flex flex-wrap justify-end gap-2">
-                <button
+                <WorkspaceButton
+                    tone="quiet"
+                    size="default"
                     type="button"
                     onClick={onCancel}
-                    className="h-10 rounded-lg px-4 text-sm font-medium text-slate-600 hover:bg-slate-200/70"
                 >
                     Cancel
-                </button>
-                <button
+                </WorkspaceButton>
+                <WorkspaceButton
+                    tone="primary"
+                    size="default"
                     type="submit"
                     disabled={form.processing}
-                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                    <Plus className="size-4" />{' '}
-                    {form.processing ? 'Adding profile…' : 'Add profile'}
-                </button>
+                    {form.processing ? 'Adding location…' : 'Add location'}
+                </WorkspaceButton>
             </div>
         </form>
     );
@@ -283,13 +290,17 @@ export default function StorageIndex({ profiles, flash }: Props) {
 
     return (
         <>
-            <Head title="Storage profiles" />
-            <main className="min-h-[calc(100vh-4rem)] bg-[#f7f8f7] px-5 py-8 sm:px-7 lg:px-9">
-                <div className="mx-auto max-w-5xl">
+            <Head title="Storage locations" />
+            <WorkspaceLayout
+                activeSection="storage"
+                profiles={profiles}
+                pageTitle="Storage locations"
+            >
+                <div className="pt-8 sm:pt-9">
                     <div className="flex flex-wrap items-start justify-between gap-5">
                         <div>
-                            <h1 className="text-[26px] font-semibold tracking-[-0.035em] text-slate-950">
-                                Storage profiles
+                            <h1 className="text-[27px] font-semibold tracking-[-0.035em] text-slate-950 sm:text-[30px]">
+                                Storage locations
                             </h1>
                             <p className="mt-1.5 max-w-2xl text-sm leading-6 text-slate-600">
                                 Connect private local storage or any
@@ -297,13 +308,21 @@ export default function StorageIndex({ profiles, flash }: Props) {
                                 upload belongs.
                             </p>
                         </div>
-                        <button
+                        <WorkspaceButton
+                            tone="primary"
+                            size="lg"
                             type="button"
                             onClick={() => setAdding((value) => !value)}
-                            className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800"
+                            aria-expanded={adding}
+                            aria-controls="new-storage-location-form"
                         >
-                            <Plus className="size-4" /> Add storage
-                        </button>
+                            {adding ? (
+                                <X className="size-4" />
+                            ) : (
+                                <Plus className="size-4" />
+                            )}
+                            {adding ? 'Close form' : 'Add location'}
+                        </WorkspaceButton>
                     </div>
 
                     {flash?.status && (
@@ -328,7 +347,7 @@ export default function StorageIndex({ profiles, flash }: Props) {
                                     Connected locations
                                 </h2>
                                 <p className="mt-0.5 text-xs text-slate-500">
-                                    {profiles.length} profile
+                                    {profiles.length} location
                                     {profiles.length === 1 ? '' : 's'} connected
                                 </p>
                             </div>
@@ -357,7 +376,7 @@ export default function StorageIndex({ profiles, flash }: Props) {
                                                     {profile.name}
                                                 </h3>
                                                 {profile.is_default && (
-                                                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800">
                                                         Default
                                                     </span>
                                                 )}
@@ -388,20 +407,27 @@ export default function StorageIndex({ profiles, flash }: Props) {
                                                     : 'Disabled'}
                                             </p>
                                             <p className="mt-0.5 text-xs text-slate-500">
-                                                Contents are not catalogued
+                                                Read directly from provider
                                             </p>
                                         </div>
                                         <div className="flex flex-wrap items-center gap-2">
                                             {profile.is_active && (
-                                                <Link
-                                                    href={`/storage/${profile.id}/browse`}
-                                                    className="inline-flex h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                                <WorkspaceButton
+                                                    asChild
+                                                    tone="quiet"
+                                                    size="sm"
                                                 >
-                                                    <FolderOpen className="size-3.5" />{' '}
-                                                    Browse
-                                                </Link>
+                                                    <Link
+                                                        href={`/storage/${profile.id}/browse`}
+                                                    >
+                                                        <FolderOpen className="size-3.5" />{' '}
+                                                        Browse
+                                                    </Link>
+                                                </WorkspaceButton>
                                             )}
-                                            <button
+                                            <WorkspaceButton
+                                                tone="secondary"
+                                                size="sm"
                                                 type="button"
                                                 onClick={() =>
                                                     router.post(
@@ -412,13 +438,14 @@ export default function StorageIndex({ profiles, flash }: Props) {
                                                         },
                                                     )
                                                 }
-                                                className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                                             >
                                                 <Wifi className="size-3.5" />{' '}
                                                 Test
-                                            </button>
+                                            </WorkspaceButton>
                                             {!profile.is_default && (
-                                                <button
+                                                <WorkspaceButton
+                                                    tone="secondary"
+                                                    size="sm"
                                                     type="button"
                                                     onClick={() =>
                                                         router.post(
@@ -429,21 +456,22 @@ export default function StorageIndex({ profiles, flash }: Props) {
                                                             },
                                                         )
                                                     }
-                                                    className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                                                 >
                                                     Make default
-                                                </button>
+                                                </WorkspaceButton>
                                             )}
-                                            <button
+                                            <WorkspaceButton
+                                                tone="quiet"
+                                                size="icon"
                                                 type="button"
                                                 onClick={() =>
                                                     removeProfile(profile)
                                                 }
-                                                className="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-700"
+                                                className="size-9 p-0 text-slate-500 hover:bg-rose-50 hover:text-rose-700"
                                                 aria-label={`Delete ${profile.name}`}
                                             >
                                                 <Trash2 className="size-4" />
-                                            </button>
+                                            </WorkspaceButton>
                                         </div>
                                     </article>
                                 ))}
@@ -471,7 +499,7 @@ export default function StorageIndex({ profiles, flash }: Props) {
                         make those credentials unreadable.
                     </p>
                 </div>
-            </main>
+            </WorkspaceLayout>
             <ConfirmActionDialog
                 open={profileToDelete !== null}
                 onOpenChange={(open) => !open && setProfileToDelete(null)}

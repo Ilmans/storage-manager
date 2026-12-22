@@ -6,6 +6,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import WorkspaceButton from '@/components/workspace-button';
 
 type Props = {
     open: boolean;
@@ -36,22 +37,24 @@ export default function ConfirmActionDialog({
                     </DialogDescription>
                 </DialogHeader>
                 <DialogFooter className="sm:gap-2">
-                    <button
+                    <WorkspaceButton
+                        tone="secondary"
+                        size="default"
                         type="button"
                         onClick={() => onOpenChange(false)}
                         disabled={pending}
-                        className="inline-flex h-9 items-center justify-center rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-indigo-600/30 focus-visible:outline-none disabled:opacity-50"
                     >
                         Cancel
-                    </button>
-                    <button
+                    </WorkspaceButton>
+                    <WorkspaceButton
+                        tone="danger"
+                        size="default"
                         type="button"
                         onClick={onConfirm}
                         disabled={pending}
-                        className="inline-flex h-9 items-center justify-center rounded-md border border-rose-200 bg-rose-50 px-3 text-sm font-semibold text-rose-800 transition hover:bg-rose-100 focus-visible:ring-2 focus-visible:ring-rose-600/30 focus-visible:outline-none disabled:opacity-50"
                     >
                         {pending ? 'Working…' : confirmLabel}
-                    </button>
+                    </WorkspaceButton>
                 </DialogFooter>
             </DialogContent>
         </Dialog>

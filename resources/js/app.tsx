@@ -16,6 +16,8 @@ void createInertiaApp({
             case name === 'setup':
             case name === 'share':
             case name === 'files/index':
+            case name === 'shares/index':
+            case name === 'storage/index':
                 return null;
             case name.startsWith('auth/'):
                 return AuthLayout;
